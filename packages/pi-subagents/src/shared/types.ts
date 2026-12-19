@@ -2292,12 +2292,12 @@ export interface ExtensionConfig {
 	/** Global cap on simultaneously-running subagent tasks within a single run. Defaults to 20. */
 	globalConcurrencyLimit?: number;
 	/**
-	 * Global default runtime deadline in milliseconds. It replaces the built-in
-	 * 30-minute backstop for single, parallel, and chain launches (foreground, plus
-	 * plain single-agent async runs) when neither the call (`timeoutMs`/`maxRuntimeMs`)
-	 * nor the selected agent provides a timeout. Explicit call values and agent
-	 * frontmatter defaults still win. Composite async runs (chain/parallel/workflow)
-	 * stay unbounded at the top level by design — their children are bounded individually.
+	 * Optional global default runtime deadline in milliseconds. Runs have no deadline
+	 * unless one is set. When set, it applies to foreground launches (single, parallel,
+	 * chain, workflow roots and their children) and to plain single-agent async runs
+	 * when neither the call (`timeoutMs`/`maxRuntimeMs`) nor the selected agent provides
+	 * a timeout. Explicit call values and agent frontmatter defaults still win. Composite
+	 * async runs (chain/parallel/workflow) stay unbounded at the top level.
 	 * Must be a positive integer; invalid values are ignored.
 	 */
 	timeoutMs?: number;

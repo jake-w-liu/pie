@@ -11,6 +11,7 @@ import { createFileCoalescer } from "../../shared/file-coalescer.ts";
 import { createCapacityResilientJsonWriter } from "../../shared/capacity-resilient-json.ts";
 import { isStorageCapacityError } from "../../shared/file-system-retry.ts";
 import { updateActiveRunIndex } from "./active-run-index.ts";
+import { ASYNC_STATUS_HEARTBEAT_MS } from "./stale-run-reconciler.ts";
 import { createChildTranscriptWriter, type ChildTranscriptWriter } from "../../shared/child-transcript.ts";
 import { closeSteerInbox, consumeInterruptRequest, consumeSteerRequests, deliverInterruptRequest, deliverStopRequest, deliverTimeoutRequest, enqueueStepSteer, steerAcksDir, steerCapabilityPath, stepSteerInboxDir, watchAsyncControlInbox, type SteerAck, type SteerCapability, type SteerRequest, type StopRequest } from "./control-channel.ts";
 import { appendJsonl as appendRawJsonl, formatOutputArtifactContent, getArtifactPaths, writeArtifact, writeMetadata } from "../../shared/artifacts.ts";
@@ -197,6 +198,8 @@ interface SubagentRunConfig {
 	nestedSelf?: { parentRunId: string; parentStepIndex?: number; depth: number; path?: Array<{ runId: string; stepIndex?: number; agent?: string }> };
 	timeoutMs?: number;
 	deadlineAt?: number;
+	/** Internal: status.json refresh interval while running (ms). Defaults to ASYNC_STATUS_HEARTBEAT_MS; tests shorten it. */
+	statusHeartbeatMs?: number;
 	/** Resolved configured hard per-tool-call timeout (ms); fast tools still have a default when undefined. */
 	toolTimeoutMs?: number;
 	turnBudget?: ResolvedTurnBudget;
@@ -2541,6 +2544,7 @@ async function runSubagent(
 	let interrupted = false;
 	let currentActivityState: ActivityState | undefined;
 	let activityTimer: NodeJS.Timeout | undefined;
+	let statusHeartbeatTimer: NodeJS.Timeout | undefined;
 	let timeoutTimer: NodeJS.Timeout | undefined;
 	let timedOut = false;
 	let stopped = false;
@@ -3803,6 +3807,22 @@ async function runSubagent(
 		}, 1000);
 		activityTimer.unref?.();
 	}
+	// Rewrite status.json while the run is running even when nothing else changes, so stale-run
+	// reconciliation never mistakes a long silent tool call for a dead runner with a reused PID.
+	let statusHeartbeatFailing = false;
+	statusHeartbeatTimer = setInterval(() => {
+		if (statusPayload.state !== "running") return;
+		statusPayload.lastUpdate = Date.now();
+		try {
+			writeStatusPayload();
+			statusHeartbeatFailing = false;
+		} catch (error) {
+			// A failed refresh must not end a healthy run; report the first failure of a streak.
+			if (!statusHeartbeatFailing) console.error(`Failed to refresh async run status '${statusPath}':`, error);
+			statusHeartbeatFailing = true;
+		}
+	}, config.statusHeartbeatMs ?? ASYNC_STATUS_HEARTBEAT_MS);
+	statusHeartbeatTimer.unref?.();
 
 	const interruptRunner = () => {
 		consumeInterruptRequest(asyncDir);
@@ -5372,6 +5392,10 @@ async function runSubagent(
 	if (activityTimer) {
 		clearInterval(activityTimer);
 		activityTimer = undefined;
+	}
+	if (statusHeartbeatTimer) {
+		clearInterval(statusHeartbeatTimer);
+		statusHeartbeatTimer = undefined;
 	}
 	if (timeoutTimer) {
 		clearTimeout(timeoutTimer);

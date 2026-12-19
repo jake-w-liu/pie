@@ -125,7 +125,7 @@ import {
 import { stopAsyncRun } from "./async-stop-action.ts";
 import { dismissRecoveredWorkflow } from "./async-dismiss-action.ts";
 import { drainRetainedDetachedCompletions, promotePausedWorkflowIfSettled, reconcileDetachedWorkflowChildCompletion } from "./workflow-detach-reconcile.ts";
-import { reconcileAsyncRun } from "../background/stale-run-reconciler.ts";
+import { ASYNC_STATUS_HEARTBEAT_MS, reconcileAsyncRun } from "../background/stale-run-reconciler.ts";
 import { resolveAsyncRootResultPath, waitForImportedAsyncRoot } from "../background/chain-root-attachment.ts";
 import { resultFilePath, writeAsyncResultFile } from "../background/result-files.ts";
 import { attachRootChildrenToSteps, createNestedRoute, findNestedControlResult, resolveInheritedNestedRouteFromEnv, resolveNestedAsyncDir, resolveNestedParentAddressFromEnv, snapshotNestedEventFiles, updateForegroundNestedProjection, writeNestedControlRequest, writeNestedEvent, type NestedRunResolutionScope } from "../shared/nested-events.ts";
@@ -429,6 +429,8 @@ interface ExecutorDeps {
 	activateSupervisorTransport?: () => void;
 	refreshResultDelivery?: () => void;
 	kill?: (pid: number, signal?: NodeJS.Signals | 0) => boolean;
+	/** Internal: async workflow status.json refresh interval while running (ms). Defaults to ASYNC_STATUS_HEARTBEAT_MS; tests shorten it. */
+	statusHeartbeatMs?: number;
 }
 
 type ForkSessionFileForTask = (agentName: string, idx?: number, modelOverride?: string, modelOverrideFromParent?: boolean) => string | undefined;
@@ -4806,6 +4808,18 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 								// appended ~100 MiB). `from: 0` marks a rebuilt trace; status.json keeps it whole.
 								appendWorkflowEvent({ type: "subagent.workflow.trace", from: journalFrom, entries: trace.slice(journalFrom) });
 							};
+							// Rewrite status.json while the workflow runs even when no child reports progress, so
+							// stale-run reconciliation never mistakes a long silent child for a dead host process.
+							const statusHeartbeat = setInterval(() => {
+								if (persistClosed || status.state !== "running") return;
+								try {
+									persist({ tolerateStatusWriteFailure: true });
+								} catch (error) {
+									// A timer callback must never throw into the interactive host.
+									console.error(`Failed to refresh async workflow status '${statusPath}':`, error);
+								}
+							}, deps.statusHeartbeatMs ?? ASYNC_STATUS_HEARTBEAT_MS);
+							statusHeartbeat.unref?.();
 							try {
 								const workflow = await runWorkflowScript({
 									script: workflowScript,
@@ -4990,6 +5004,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 									appendWorkflowEvent({ type: "subagent.workflow.detached_replay_failed", error: `Failed to replay retained detached completions: ${replayError instanceof Error ? replayError.message : String(replayError)}` });
 								}
 							} finally {
+								clearInterval(statusHeartbeat);
 								persistClosed = true;
 								deps.state.workflowControllers?.delete(workflowRunId);
 								deps.state.workflowChildStops?.delete(workflowRunId);

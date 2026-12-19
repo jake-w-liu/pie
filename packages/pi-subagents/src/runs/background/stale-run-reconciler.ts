@@ -26,6 +26,21 @@ interface StartedRunMetadata {
 	sessionFile?: string;
 }
 
+/**
+ * A running status whose PID is alive but which has not been rewritten for this long is
+ * treated as belonging to a dead owner whose PID was reused, because a live PID alone
+ * cannot prove ownership.
+ */
+export const DEFAULT_STALE_ALIVE_PID_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How often a run's owner rewrites status.json while the run is running. A long silent tool
+ * call changes nothing else, so without this refresh a healthy run would reach
+ * DEFAULT_STALE_ALIVE_PID_MS and be marked failed. The value only has to be far below that
+ * threshold; each refresh is one small file write.
+ */
+export const ASYNC_STATUS_HEARTBEAT_MS = 60 * 1000;
+
 interface ReconcileAsyncRunOptions {
 	resultsDir?: string;
 	kill?: KillFn;
@@ -404,7 +419,7 @@ export function reconcileAsyncRun(asyncDir: string, options: ReconcileAsyncRunOp
 
 	const liveness = checkPidLiveness(effectiveStatus.pid, options.kill);
 	if (liveness !== "dead") {
-		const staleAfterMs = options.staleAlivePidMs ?? 24 * 60 * 60 * 1000;
+		const staleAfterMs = options.staleAlivePidMs ?? DEFAULT_STALE_ALIVE_PID_MS;
 		const lastUpdate = effectiveStatus.lastUpdate ?? effectiveStatus.startedAt;
 		if (now - lastUpdate <= staleAfterMs) return { status: status ?? null, repaired: false, resultPath };
 		const message = `Async runner process ${effectiveStatus.pid} still has a live PID, but status has not updated for ${now - lastUpdate}ms. Marked run failed by stale-run reconciliation because PID ownership cannot be verified.`;

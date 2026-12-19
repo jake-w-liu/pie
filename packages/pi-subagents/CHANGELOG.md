@@ -7,6 +7,7 @@
 - Non-blocking `subagent_wait` subscriptions no longer expire after 30 minutes. A subscription armed without `timeoutMs` wakes its session only when the run completes, fails, needs attention, or cannot be reconciled; pass `timeoutMs` to bound it. A record that another session can no longer use is swept a day after its async run ends, or once the process that armed a foreground wait has exited.
 
 ### Fixed
+- A run whose child spends more than a day in one silent tool call is no longer marked failed by stale-run reconciliation. The async runner and the in-process async workflow host now rewrite `status.json` every minute while the run is running, so the 24-hour live-PID staleness check only catches a dead owner whose PID was reused.
 - The detached async runner keeps one file of its Pie installation open for its lifetime, so `npm run refresh:pie` and `/update` no longer delete an installation that a running subagent run still loads modules and starts children from.
 - Nested control results advance the projection cursor instead of being re-read on every status render, and are reclaimed once no waiter can still match them, so the nested event sink no longer grows without bound.
 - A workflow child aborted during setup is retried once under a delegated one-use child permit, instead of failing with a misleading permit error; the retry is host-initiated, granted for that child only, and bounded to one spawn so a delegated workflow still cannot spawn unbounded children. A launch refused for a mismatched projection no longer consumes the allowance.

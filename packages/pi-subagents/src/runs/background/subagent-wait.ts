@@ -84,7 +84,7 @@ export interface SubagentWaitParams {
 	 * targets a single run.
 	 */
 	all?: boolean;
-	/** Give up after this many milliseconds. Defaults to 30 minutes. */
+	/** Give up after this many milliseconds. A blocking wait defaults to 30 minutes; a non-blocking subscription has no timeout unless one is given. */
 	timeoutMs?: number;
 	/** False keeps a blocking wait open through idle attention; supervisor/contact requests still stop the wait. */
 	stopOnAttention?: boolean;
@@ -117,7 +117,7 @@ export interface SubagentWaitDeps {
 	/** Internal auto-drain mode: an omitted params.timeoutMs means no deadline instead of the tool default. */
 	noDefaultTimeout?: boolean;
 	/** Arm a durable exact-target wait subscription in a long-lived interactive runtime. */
-	subscribe?: (input: { targetKind: "async" | "foreground"; runId: string; requestedId: string; timeoutMs: number }) => { token: string; expiresAt: number };
+	subscribe?: (input: { targetKind: "async" | "foreground"; runId: string; requestedId: string; timeoutMs?: number }) => { token: string; expiresAt?: number };
 	/** Injectable provider protocol surfaces for deterministic tests. */
 	backgroundWork?: {
 		snapshot(sessionId: string, nowMs: number): BackgroundWorkSnapshot;
@@ -550,8 +550,13 @@ export async function waitForSubagents(
 				return result("Non-blocking wait subscriptions require a long-lived interactive subagent runtime; this runtime can only use blocking subagent_wait calls.", true);
 			}
 			try {
-				const registration = deps.subscribe({ targetKind: selected.kind, runId: selected.id, requestedId: params.id, timeoutMs });
-				return result(`Armed wait subscription ${registration.token} for exact ${selected.kind} run ${selected.id}. Returning immediately; this session will be woken on completion, failure, attention, reconciliation failure, or timeout. Inspect armed subscriptions with subagent({ action: "status" }).`);
+				// A subscription waits for the run itself: only an explicit timeoutMs bounds it.
+				const explicitTimeoutMs = params.timeoutMs !== undefined && params.timeoutMs > 0 ? params.timeoutMs : undefined;
+				const registration = deps.subscribe({ targetKind: selected.kind, runId: selected.id, requestedId: params.id, ...(explicitTimeoutMs !== undefined ? { timeoutMs: explicitTimeoutMs } : {}) });
+				const wakeOn = explicitTimeoutMs !== undefined
+					? `completion, failure, attention, reconciliation failure, or after ${formatDuration(explicitTimeoutMs)}`
+					: "completion, failure, attention, or reconciliation failure (no timeout)";
+				return result(`Armed wait subscription ${registration.token} for exact ${selected.kind} run ${selected.id}. Returning immediately; this session will be woken on ${wakeOn}. Inspect armed subscriptions with subagent({ action: "status" }).`);
 			} catch (error) {
 				return result(error instanceof Error ? error.message : String(error), true);
 			}

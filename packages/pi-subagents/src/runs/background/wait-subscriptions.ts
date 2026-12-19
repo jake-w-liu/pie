@@ -28,11 +28,13 @@ const RECONCILE_INTERVAL_MS = 1_000;
  */
 const FOREIGN_SWEEP_INTERVAL_MS = 60_000;
 /**
- * How far past expiry a record armed by another session is kept before it is
- * swept. The owning session settles its own expired records with a "timed out"
- * notice on the next restore(), so removing one the moment it expires would take
- * that notice away from a session that simply had not resumed yet. A day is long
- * enough for an ordinary return and short enough to bound the directory.
+ * How long a record armed by another session is kept after it stopped being useful
+ * before it is swept: past its expiry when it has one, past the end of its target
+ * async run, or past the exit of the process that armed a foreground wait. The
+ * owning session settles its own records on the next restore(), so removing one the
+ * moment it settles would take that notice away from a session that simply had not
+ * resumed yet. A day is long enough for an ordinary return and short enough to bound
+ * the directory.
  */
 const FOREIGN_SWEEP_GRACE_MS = 24 * 60 * 60 * 1000;
 const WAIT_DELIVERY_REPLAY_DIR = path.join("completion-replay", "wait-deliveries");
@@ -47,7 +49,8 @@ export interface ArmWaitSubscriptionInput {
 	targetKind: "async" | "foreground";
 	runId: string;
 	requestedId: string;
-	timeoutMs: number;
+	/** Optional: without it the subscription waits until the run settles. */
+	timeoutMs?: number;
 }
 
 export interface WaitSubscriptionManager {
@@ -81,7 +84,8 @@ function parseRecord(value: unknown): WaitSubscriptionRecord | undefined {
 		|| typeof record.runId !== "string"
 		|| typeof record.requestedId !== "string"
 		|| typeof record.createdAt !== "number"
-		|| typeof record.expiresAt !== "number") return undefined;
+		|| (record.expiresAt !== undefined && typeof record.expiresAt !== "number")
+		|| (record.ownerPid !== undefined && !Number.isSafeInteger(record.ownerPid))) return undefined;
 	return record as WaitSubscriptionRecord;
 }
 
@@ -150,7 +154,7 @@ function writeWaitDeliveryReplay(resultsDir: string, record: WaitSubscriptionRec
 		sessionId: record.sessionId,
 		deliveredAt,
 		// Keep the receipt past both subscription expiry and stale-claim recovery.
-		expiresAt: Math.max(record.expiresAt, deliveredAt) + FOREIGN_SWEEP_GRACE_MS + CLAIM_LEASE_MS,
+		expiresAt: Math.max(record.expiresAt ?? deliveredAt, deliveredAt) + FOREIGN_SWEEP_GRACE_MS + CLAIM_LEASE_MS,
 	} satisfies WaitDeliveryReplay);
 }
 
@@ -166,7 +170,8 @@ export function formatWaitSubscriptions(state: Pick<SubagentState, "waitSubscrip
 	if (subscriptions.length === 0) return undefined;
 	const lines = [`Armed wait subscriptions (${subscriptions.length}):`];
 	for (const record of subscriptions) {
-		lines.push(`- ${record.token}: ${record.targetKind} run ${record.runId}, timeout in ${Math.max(0, record.expiresAt - now)}ms`);
+		const timeout = record.expiresAt === undefined ? "no timeout" : `timeout in ${Math.max(0, record.expiresAt - now)}ms`;
+		lines.push(`- ${record.token}: ${record.targetKind} run ${record.runId}, ${timeout}`);
 	}
 	return lines.join("\n");
 }
@@ -183,6 +188,7 @@ export function createWaitSubscriptionManager(
 	const subscriptions = state.waitSubscriptions ?? new Map<string, WaitSubscriptionRecord>();
 	state.waitSubscriptions = subscriptions;
 	const unresolvedRestoredForegroundTokens = new Set<string>();
+	const kill = options.kill ?? ((pid: number, signal?: NodeJS.Signals | 0) => process.kill(pid, signal));
 	let disposed = false;
 	let lastForeignSweepAt = 0;
 	let lastClaimRecoveryAt = 0;
@@ -220,16 +226,53 @@ export function createWaitSubscriptionManager(
 	};
 
 	/**
-	 * Remove expired records armed by another session.
+	 * Whether a record armed by another session can be removed at `sweptAt`.
+	 *
+	 * A record with a timeout is kept until FOREIGN_SWEEP_GRACE_MS past its expiry.
+	 * A record without one waits for its run, which may take hours or days, so it is
+	 * kept while the run can still settle: an async target until FOREIGN_SWEEP_GRACE_MS
+	 * after the run ended (or, when the run record is gone, after the subscription was
+	 * armed), and a foreground target, which lives only in the arming process, until
+	 * that process has exited and the record is FOREIGN_SWEEP_GRACE_MS old.
+	 */
+	const foreignRecordRemovable = (record: WaitSubscriptionRecord, sweptAt: number): boolean => {
+		if (record.expiresAt !== undefined) return sweptAt >= record.expiresAt + FOREIGN_SWEEP_GRACE_MS;
+		if (sweptAt < record.createdAt + FOREIGN_SWEEP_GRACE_MS) return false;
+		if (record.targetKind === "foreground") {
+			if (record.ownerPid === undefined) return true;
+			try {
+				kill(record.ownerPid, 0);
+				return false;
+			} catch (error) {
+				// EPERM: the process exists but belongs to someone else, so it may still own the run.
+				return (error as NodeJS.ErrnoException).code !== "EPERM";
+			}
+		}
+		const run = listAsyncRuns(asyncDirRoot, {
+			sessionId: record.sessionId,
+			runId: record.runId,
+			exactRunId: true,
+			resultsDir,
+			kill: options.kill,
+			now,
+		}).find((candidate) => candidate.id === record.runId);
+		if (!run) return true;
+		if (run.state === "queued" || run.state === "running") return false;
+		return sweptAt >= (run.endedAt ?? run.lastUpdate ?? record.createdAt) + FOREIGN_SWEEP_GRACE_MS;
+	};
+
+	/**
+	 * Remove records armed by another session that can no longer help anyone.
 	 *
 	 * Only the owning session can be woken, so restore() never loads a foreign
 	 * record into `subscriptions` and reconcileRecord() returns before its
-	 * timeout branch. Nothing reconciles such a record and nothing expires it, so
-	 * a session that arms a wait and never comes back (forked, renamed, deleted)
-	 * leaves one file here per wait, forever.
+	 * settlement branches. Nothing reconciles such a record, so a session that arms
+	 * a wait and never comes back (forked, renamed, deleted) would leave one file
+	 * here per wait, forever.
 	 *
-	 * Kept for FOREIGN_SWEEP_GRACE_MS past expiry so an owner that resumes late
-	 * still finds its record and gets the timeout notice.
+	 * Each record is kept while it can still settle and for FOREIGN_SWEEP_GRACE_MS
+	 * after that (see foreignRecordRemovable), so an owner that resumes late still
+	 * finds its record and gets the notice.
 	 *
 	 * Runs on the reconcile timer as well as at restore(), because a record that
 	 * is still live when another session starts would otherwise never be looked
@@ -260,10 +303,18 @@ export function createWaitSubscriptionManager(
 				continue;
 			}
 			if (!record || file !== `${record.token}.json`) continue;
-			// The owning session keeps its own expired records so reconcileRecord()
-			// can still settle them with the "timed out" notice callers expect.
+			// The owning session keeps its own records so reconcileRecord() can still
+			// settle them with the notice callers expect.
 			if (record.sessionId === state.currentSessionId) continue;
-			if (sweptAt < record.expiresAt + FOREIGN_SWEEP_GRACE_MS) continue;
+			let removable: boolean;
+			try {
+				removable = foreignRecordRemovable(record, sweptAt);
+			} catch (error) {
+				// Keep a record whose run cannot be inspected right now; the next sweep retries.
+				console.error(`Failed to inspect wait subscription '${filePath}' for removal:`, error);
+				continue;
+			}
+			if (!removable) continue;
 			try {
 				fs.unlinkSync(filePath);
 			} catch (error) {
@@ -355,7 +406,7 @@ export function createWaitSubscriptionManager(
 
 	const reconcileRecord = (record: WaitSubscriptionRecord) => {
 		if (record.sessionId !== state.currentSessionId) return;
-		if (now() >= record.expiresAt) {
+		if (record.expiresAt !== undefined && now() >= record.expiresAt) {
 			settle(record, "timed out", "The targeted run may still be active; inspect its status before taking follow-up action.");
 			return;
 		}
@@ -451,7 +502,8 @@ export function createWaitSubscriptionManager(
 				runId: input.runId,
 				requestedId: input.requestedId,
 				createdAt,
-				expiresAt: createdAt + input.timeoutMs,
+				...(input.timeoutMs !== undefined ? { expiresAt: createdAt + input.timeoutMs } : {}),
+				ownerPid: process.pid,
 			};
 			fs.mkdirSync(subscriptionsDir, { recursive: true });
 			writeAtomicJson(subscriptionFile(subscriptionsDir, record.token), record);

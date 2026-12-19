@@ -4,6 +4,7 @@
 
 ### Changed
 - Subagent runs no longer have a built-in 30-minute deadline. Foreground runs, async single runs, every scripted-workflow child and every async chain or parallel step previously stopped after 30 minutes when no timeout was given, which ended long computations and long reasoning mid-task. A run now has a deadline only when the call passes `timeoutMs`/`maxRuntimeMs`, the agent declares `timeoutMs`, or the user sets config `timeoutMs`. The headless auto-drain at `agent_end` likewise waits until the session's work finishes instead of failing after 30 minutes. The blocking `subagent_wait` tool keeps its 30-minute default; returning from a wait does not stop any run.
+- Non-blocking `subagent_wait` subscriptions no longer expire after 30 minutes. A subscription armed without `timeoutMs` wakes its session only when the run completes, fails, needs attention, or cannot be reconciled; pass `timeoutMs` to bound it. A record that another session can no longer use is swept a day after its async run ends, or once the process that armed a foreground wait has exited.
 
 ### Fixed
 - The detached async runner keeps one file of its Pie installation open for its lifetime, so `npm run refresh:pie` and `/update` no longer delete an installation that a running subagent run still loads modules and starts children from.

@@ -314,7 +314,8 @@ function parseWaitRunIds(dir: string): { runIds: Set<string>; safe: boolean } {
 	for (const entry of listDir(dir)) {
 		if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
 		const record = readJson(path.join(dir, entry.name));
-		if (!record || typeof record.runId !== "string" || typeof record.expiresAt !== "number") return { runIds, safe: false };
+		// A subscription without a timeout has no expiresAt; it still references its run.
+		if (!record || typeof record.runId !== "string" || (record.expiresAt !== undefined && typeof record.expiresAt !== "number")) return { runIds, safe: false };
 		runIds.add(record.runId);
 	}
 	return { runIds, safe: true };

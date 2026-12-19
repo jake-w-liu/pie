@@ -1911,7 +1911,10 @@ export interface WaitSubscriptionRecord {
 	runId: string;
 	requestedId: string;
 	createdAt: number;
-	expiresAt: number;
+	/** Present only when the caller asked for a timeout; otherwise the subscription waits for the run. */
+	expiresAt?: number;
+	/** Process that armed the subscription; another session uses it to clear records of a dead owner. */
+	ownerPid?: number;
 }
 
 export interface ActiveAsyncCapacitySnapshot {

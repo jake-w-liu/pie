@@ -18,6 +18,7 @@
 
 ### Added
 
+- Added `"auto"` to `hideThinkingBlock`: it shows thinking blocks from models that return readable reasoning (such as DeepSeek and local models) while keeping only the collapsed `Thinking...` label for OpenAI/ChatGPT and Anthropic/Claude models.
 - Added `/update` and `npm run update:pie`: fast-forward the git checkout Pie was installed from to its upstream, reinstall dependencies when the lockfile changed or dependencies predate it, and reinstall with `refresh:pie -- --no-bump`. Each installation now records its source checkout and the exact commit it was built from in `source.json`. Updating refuses uncommitted or diverged checkouts, waits for a running response or compaction, and skips the reinstall when the installed build already matches the upstream. Its progress and error lines drop terminal control sequences instead of leaking them into the display.
 - Built subagents and web-access into Pie as always-on core capabilities: they now load as built-in extensions from the shipped dependencies instead of opt-in vendored extension discovery, so every install gets subagent orchestration and web search/fetch without extra setup. Removed the `discoverBundledExtensions` scan; user and project extensions continue to load unchanged.
 - Built the former `.pi/extensions` helpers into Pie: token-speed (TPS) agent summaries, the `/tui` redraw counter, the PR/issue/advisory prompt widget with session renaming, and the `/ir` CI session importer. The `.pi/extensions` copies were removed.

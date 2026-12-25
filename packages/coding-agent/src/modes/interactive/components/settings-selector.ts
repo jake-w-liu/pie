@@ -66,7 +66,7 @@ export interface SettingsConfig {
 	currentTheme: string;
 	terminalTheme: TerminalTheme;
 	availableThemes: string[];
-	hideThinkingBlock: boolean;
+	hideThinkingBlock: boolean | "auto";
 	mermaidRenderingMode: MermaidRenderingMode;
 	showCacheMissNotices: boolean;
 	collapseChangelog: boolean;
@@ -103,7 +103,7 @@ export interface SettingsCallbacks {
 	onModelThinkingLevelRemove: (provider: string, modelId: string) => void;
 	onThemeChange: (theme: string) => void;
 	onThemePreview?: (theme: string) => void;
-	onHideThinkingBlockChange: (hidden: boolean) => void;
+	onHideThinkingBlockChange: (hidden: boolean | "auto") => void;
 	onMermaidRenderingModeChange: (mode: MermaidRenderingMode) => void;
 	onShowCacheMissNoticesChange: (shown: boolean) => void;
 	onCollapseChangelogChange: (collapsed: boolean) => void;
@@ -495,9 +495,10 @@ export class SettingsSelectorComponent extends Container {
 			{
 				id: "hide-thinking",
 				label: "Hide thinking",
-				description: "Hide thinking blocks in assistant responses",
-				currentValue: config.hideThinkingBlock ? "true" : "false",
-				values: ["true", "false"],
+				description:
+					"Hide thinking blocks in assistant responses; 'auto' shows open models and collapses OpenAI/Claude models to the label",
+				currentValue: config.hideThinkingBlock === "auto" ? "auto" : config.hideThinkingBlock ? "true" : "false",
+				values: ["auto", "true", "false"],
 			},
 			{
 				id: "mermaid-rendering",
@@ -860,7 +861,7 @@ export class SettingsSelectorComponent extends Container {
 						break;
 					}
 					case "hide-thinking":
-						callbacks.onHideThinkingBlockChange(newValue === "true");
+						callbacks.onHideThinkingBlockChange(newValue === "auto" ? "auto" : newValue === "true");
 						break;
 					case "mermaid-rendering":
 						callbacks.onMermaidRenderingModeChange(newValue as MermaidRenderingMode);

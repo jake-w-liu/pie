@@ -527,7 +527,7 @@ export class InteractiveMode {
 	private toolOutputExpanded = false;
 
 	// Thinking block visibility state
-	private hideThinkingBlock = false;
+	private hideThinkingBlock: boolean | "auto" = false;
 	private outputPad = 1;
 	private readonly mermaidMarkdownTransformer: MarkdownTransformer = createMermaidMarkdownTransformer({
 		getMode: () => this.settingsManager.getMermaidRenderingMode(),
@@ -4488,7 +4488,9 @@ export class InteractiveMode {
 	}
 
 	private toggleThinkingBlockVisibility(): void {
-		this.hideThinkingBlock = !this.hideThinkingBlock;
+		// From "auto", the first toggle expands everything; subsequent presses
+		// alternate between fully hidden and fully visible.
+		this.hideThinkingBlock = this.hideThinkingBlock !== false;
 		this.settingsManager.setHideThinkingBlock(this.hideThinkingBlock);
 		this.updateThinkingBlockVisibility();
 		this.showStatus(`Thinking blocks: ${this.hideThinkingBlock ? "hidden" : "visible"}`);

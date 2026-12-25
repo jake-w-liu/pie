@@ -1,4 +1,4 @@
-import { fauxAssistantMessage, fauxThinking } from "@earendil-works/pi-ai/compat";
+import { fauxAssistantMessage, fauxText, fauxThinking } from "@earendil-works/pi-ai/compat";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "../src/core/agent-session.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
@@ -114,6 +114,50 @@ describe("interactive confirmed regressions", () => {
 			expect(rebuilt).toContain(notice);
 		} finally {
 			harness.cleanup();
+		}
+	}, 30_000);
+
+	it("auto thinking visibility shows open models and collapses Claude in interactive transcripts", async () => {
+		for (const { modelId, showReasoning } of [
+			{ modelId: "deepseek-v4-flash", showReasoning: true },
+			{ modelId: "claude-opus-4-8", showReasoning: false },
+		]) {
+			const harness = await createInteractiveHarness({
+				models: [{ id: modelId }],
+				settings: { retry: { enabled: false }, hideThinkingBlock: "auto" },
+			});
+			try {
+				const handle = Reflect.get(harness.mode, "handleEvent") as (event: AgentSessionEvent) => Promise<void>;
+				const pending: Promise<void>[] = [];
+				const unsubscribe = harness.session.subscribe((event) => {
+					pending.push(handle.call(harness.mode, event));
+				});
+				try {
+					harness.setResponses([fauxAssistantMessage([fauxThinking("private reasoning"), fauxText("answer")])]);
+					await harness.session.prompt("hello");
+					await Promise.all(pending);
+				} finally {
+					unsubscribe();
+				}
+
+				const checkTranscript = (transcript: string, label: string) => {
+					if (showReasoning) {
+						expect(transcript, label).toContain("private reasoning");
+						expect(transcript, label).not.toContain("Thinking...");
+					} else {
+						expect(transcript, label).not.toContain("private reasoning");
+						expect(transcript, label).toContain("Thinking...");
+					}
+					expect(transcript, label).toContain("answer");
+				};
+
+				checkTranscript(harness.chat.render(120).map(stripAnsi).join("\n"), `${modelId} live`);
+				harness.chat.clear();
+				harness.mode.renderInitialMessages();
+				checkTranscript(harness.chat.render(120).map(stripAnsi).join("\n"), `${modelId} rebuilt`);
+			} finally {
+				harness.cleanup();
+			}
 		}
 	}, 30_000);
 

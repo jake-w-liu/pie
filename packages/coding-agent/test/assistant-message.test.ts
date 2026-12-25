@@ -11,14 +11,15 @@ const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
 
 function createAssistantMessage(
 	content: AssistantMessage["content"],
-	overrides: Partial<Pick<AssistantMessage, "stopReason">> = {},
+	overrides: Partial<Pick<AssistantMessage, "stopReason" | "provider" | "model" | "responseModel">> = {},
 ): AssistantMessage {
 	return {
 		role: "assistant",
 		content,
 		api: "openai-responses",
-		provider: "openai",
-		model: "gpt-4o-mini",
+		provider: overrides.provider ?? "openai",
+		model: overrides.model ?? "gpt-4o-mini",
+		...(overrides.responseModel ? { responseModel: overrides.responseModel } : {}),
 		usage: {
 			input: 0,
 			output: 0,
@@ -253,6 +254,115 @@ describe("AssistantMessageComponent", () => {
 		const completed = stripAnsi(component.render(80).join("\n"));
 		expect(completed).not.toContain("private reasoning");
 		expect(completed).toContain("Thinking...");
+	});
+
+	test("auto visibility shows thinking for open models and hides it for OpenAI and Claude", () => {
+		initTheme("dark");
+		const thinking = [{ type: "thinking" as const, thinking: "private reasoning" }];
+
+		const openModels: Partial<Pick<AssistantMessage, "provider" | "model" | "responseModel">>[] = [
+			{ provider: "deepseek", model: "deepseek-v4-flash" },
+			{ provider: "ollama", model: "quark-q8-256k:latest" },
+			{ provider: "nvidia", model: "deepseek-ai/deepseek-v4-flash-0731" },
+			{ provider: "groq", model: "openai/gpt-oss-120b" },
+			{ provider: "baseten", model: "openai/gpt-oss-120b" },
+			{ provider: "ollama", model: "gpt-oss:120b" },
+			{ provider: "openrouter", model: "auto", responseModel: "deepseek/deepseek-v4-flash" },
+		];
+		for (const model of openModels) {
+			const component = new AssistantMessageComponent(createAssistantMessage(thinking, model), "auto");
+			const rendered = stripAnsi(component.render(80).join("\n"));
+			expect(rendered, `${model.provider}/${model.model}`).toContain("private reasoning");
+			expect(rendered, `${model.provider}/${model.model}`).not.toContain("Thinking...");
+		}
+
+		const closedModels: Partial<Pick<AssistantMessage, "provider" | "model" | "responseModel">>[] = [
+			{ provider: "openai", model: "gpt-5.4" },
+			{ provider: "openai", model: "o3-pro" },
+			{ provider: "openai-codex", model: "gpt-5.6-sol" },
+			{ provider: "azure-openai-responses", model: "gpt-5.4" },
+			{ provider: "anthropic", model: "claude-opus-4-8" },
+			{ provider: "openrouter", model: "openai/gpt-5.4" },
+			{ provider: "openrouter", model: "anthropic/claude-sonnet-5" },
+			{ provider: "openrouter", model: "auto", responseModel: "anthropic/claude-sonnet-5" },
+			{ provider: "amazon-bedrock", model: "global.openai.gpt-6-sol" },
+			{ provider: "amazon-bedrock", model: "anthropic.claude-opus-4-6-v1" },
+			{ provider: "github-copilot", model: "codex-mini-latest" },
+			{ provider: "github-copilot", model: "o3:latest" },
+		];
+		for (const model of closedModels) {
+			const component = new AssistantMessageComponent(createAssistantMessage(thinking, model), "auto");
+			const rendered = stripAnsi(component.render(80).join("\n"));
+			expect(rendered, `${model.provider}/${model.model}`).not.toContain("private reasoning");
+			expect(rendered, `${model.provider}/${model.model}`).toContain("Thinking...");
+		}
+	});
+
+	test("auto visibility applies the same policy while streaming", () => {
+		initTheme("dark");
+		const thinking = [{ type: "thinking" as const, thinking: "private reasoning" }];
+
+		const open = new AssistantMessageComponent(undefined, "auto");
+		open.updateContent(createAssistantMessage(thinking, { provider: "deepseek", model: "deepseek-v4-flash" }), true);
+		const openRendered = stripAnsi(open.render(80).join("\n"));
+		expect(openRendered).toContain("private reasoning");
+		expect(openRendered).not.toContain("Thinking...");
+
+		const closed = new AssistantMessageComponent(undefined, "auto");
+		closed.updateContent(createAssistantMessage(thinking, { provider: "anthropic", model: "claude-opus-4-8" }), true);
+		const closedRendered = stripAnsi(closed.render(80).join("\n"));
+		expect(closedRendered).not.toContain("private reasoning");
+		expect(closedRendered).toContain("Thinking...");
+	});
+
+	test("auto visibility re-renders streaming thinking when responseModel turns out to be hidden", () => {
+		initTheme("dark");
+		const thinking = [{ type: "thinking" as const, thinking: "private reasoning" }];
+		const component = new AssistantMessageComponent(undefined, "auto");
+
+		component.updateContent(createAssistantMessage(thinking, { provider: "openrouter", model: "auto" }), true);
+		expect(stripAnsi(component.render(80).join("\n"))).toContain("private reasoning");
+
+		component.updateContent(
+			createAssistantMessage(thinking, {
+				provider: "openrouter",
+				model: "auto",
+				responseModel: "anthropic/claude-sonnet-5",
+			}),
+			true,
+		);
+		const rendered = stripAnsi(component.render(80).join("\n"));
+		expect(rendered).not.toContain("private reasoning");
+		expect(rendered).toContain("Thinking...");
+	});
+
+	test("auto visibility stays opt-in: explicit false shows OpenAI and Claude thinking", () => {
+		initTheme("dark");
+		const component = new AssistantMessageComponent(
+			createAssistantMessage([{ type: "thinking", thinking: "private reasoning" }], {
+				provider: "anthropic",
+				model: "claude-opus-4-8",
+			}),
+			false,
+		);
+		const rendered = stripAnsi(component.render(80).join("\n"));
+		expect(rendered).toContain("private reasoning");
+		expect(rendered).not.toContain("Thinking...");
+	});
+
+	test("switching hideThinkingBlock to auto updates an existing message", () => {
+		initTheme("dark");
+		const message = createAssistantMessage([{ type: "thinking", thinking: "private reasoning" }], {
+			provider: "deepseek",
+			model: "deepseek-v4-flash",
+		});
+		const component = new AssistantMessageComponent(message, true);
+		expect(stripAnsi(component.render(80).join("\n"))).not.toContain("private reasoning");
+
+		component.setHideThinkingBlock("auto");
+		const rendered = stripAnsi(component.render(80).join("\n"));
+		expect(rendered).toContain("private reasoning");
+		expect(rendered).not.toContain("Thinking...");
 	});
 
 	test("warns when a completed response has no text or tool call", () => {

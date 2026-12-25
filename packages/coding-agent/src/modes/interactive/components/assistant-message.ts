@@ -12,11 +12,39 @@ type StreamingGroup = { kind: "text" | "thinking"; text: string };
 type StreamingRenderedBlock = { kind: "text" | "thinking"; component: Markdown | Text };
 
 /**
+ * In auto visibility mode, OpenAI/ChatGPT and Anthropic/Claude models keep the
+ * collapsed thinking label even when their APIs return reasoning summaries or
+ * redacted/opaque reasoning. Gateway and custom providers are matched by model
+ * family so OpenRouter/Bedrock-style IDs are covered too.
+ */
+function isOpenAIOrClaudeModel(provider: string, modelId: string): boolean {
+	const normalizedProvider = provider.toLowerCase();
+	if (
+		normalizedProvider === "openai" ||
+		normalizedProvider === "openai-codex" ||
+		normalizedProvider === "azure-openai-responses" ||
+		normalizedProvider === "anthropic"
+	) {
+		return true;
+	}
+
+	const id = modelId.toLowerCase();
+	if (id.includes("claude")) return true;
+	// gpt-oss models are open-weight models served by many providers.
+	if (/gpt-(?!oss(?:[-._:@/]|$))/.test(id)) return true;
+	if (/(?:^|[/.@:])chatgpt(?:[-._:@/]|$)/.test(id)) return true;
+	if (/(?:^|[/.@:])chat-latest(?:[-._:@/]|$)/.test(id)) return true;
+	if (/(?:^|[/.@:])o[1-9](?:[-._:@/]|$)/.test(id)) return true;
+	if (/(?:^|[/.@:])codex(?:[-._:@/]|$)/.test(id)) return true;
+	return false;
+}
+
+/**
  * Component that renders a complete assistant message
  */
 export class AssistantMessageComponent extends Container {
 	private contentContainer: Container;
-	private hideThinkingBlock: boolean;
+	private hideThinkingBlock: boolean | "auto";
 	private markdownTheme: MarkdownTheme;
 	private hiddenThinkingLabel: string;
 	private outputPad: number;
@@ -26,10 +54,11 @@ export class AssistantMessageComponent extends Container {
 	private isStreaming = false;
 	private streamingBlocks: StreamingRenderedBlock[] = [];
 	private streamingHasToolCalls = false;
+	private streamingHideThinking = false;
 
 	constructor(
 		message?: AssistantMessage,
-		hideThinkingBlock = false,
+		hideThinkingBlock: boolean | "auto" = false,
 		markdownTheme: MarkdownTheme = getMarkdownTheme(),
 		hiddenThinkingLabel = "Thinking...",
 		outputPad = 1,
@@ -56,15 +85,17 @@ export class AssistantMessageComponent extends Container {
 		super.invalidate();
 		this.streamingBlocks = [];
 		this.streamingHasToolCalls = false;
+		this.streamingHideThinking = false;
 		if (this.lastMessage) {
 			this.updateContent(this.lastMessage);
 		}
 	}
 
-	setHideThinkingBlock(hide: boolean): void {
+	setHideThinkingBlock(hide: boolean | "auto"): void {
 		this.hideThinkingBlock = hide;
 		this.streamingBlocks = [];
 		this.streamingHasToolCalls = false;
+		this.streamingHideThinking = false;
 		if (this.lastMessage) {
 			this.updateContent(this.lastMessage);
 		}
@@ -74,6 +105,7 @@ export class AssistantMessageComponent extends Container {
 		this.hiddenThinkingLabel = label;
 		this.streamingBlocks = [];
 		this.streamingHasToolCalls = false;
+		this.streamingHideThinking = false;
 		if (this.lastMessage) {
 			this.updateContent(this.lastMessage);
 		}
@@ -83,6 +115,7 @@ export class AssistantMessageComponent extends Container {
 		this.outputPad = padding;
 		this.streamingBlocks = [];
 		this.streamingHasToolCalls = false;
+		this.streamingHideThinking = false;
 		if (this.lastMessage) {
 			this.updateContent(this.lastMessage);
 		}
@@ -97,6 +130,13 @@ export class AssistantMessageComponent extends Container {
 		lines[0] = OSC133_ZONE_START + lines[0];
 		lines[lines.length - 1] = OSC133_ZONE_END + OSC133_ZONE_FINAL + lines[lines.length - 1];
 		return lines;
+	}
+
+	private shouldHideThinkingBlock(message: AssistantMessage): boolean {
+		if (this.hideThinkingBlock === "auto") {
+			return isOpenAIOrClaudeModel(message.provider, message.responseModel ?? message.model);
+		}
+		return this.hideThinkingBlock;
 	}
 
 	private getStreamingLayout(message: AssistantMessage): {
@@ -130,6 +170,7 @@ export class AssistantMessageComponent extends Container {
 
 	private updateStreamingContent(message: AssistantMessage): void {
 		const layout = this.getStreamingLayout(message);
+		const hideThinking = this.shouldHideThinkingBlock(message);
 		// Incremental path: only the tail content changed (e.g. a thinking run
 		// grew by another block). Comparing group kinds plus the toolcall flag
 		// keeps tail growth cheap instead of rebuilding the whole message
@@ -137,6 +178,7 @@ export class AssistantMessageComponent extends Container {
 		if (
 			this.streamingBlocks.length === layout.groups.length &&
 			this.streamingHasToolCalls === layout.hasToolCalls &&
+			this.streamingHideThinking === hideThinking &&
 			this.streamingBlocks.every((rendered, index) => rendered.kind === layout.groups[index]!.kind)
 		) {
 			for (let index = 0; index < layout.groups.length; index++) {
@@ -160,7 +202,7 @@ export class AssistantMessageComponent extends Container {
 					transform: createMarkdownTransform("assistant", true, this.markdownTransformers),
 					streaming: true,
 				});
-			} else if (this.hideThinkingBlock) {
+			} else if (hideThinking) {
 				// Thinking is meant to be hidden: keep a single compact label for the
 				// whole run so the user knows the agent is thinking without revealing
 				// the reasoning. The full content is never shown.
@@ -192,6 +234,7 @@ export class AssistantMessageComponent extends Container {
 			}
 		}
 		this.streamingHasToolCalls = layout.hasToolCalls;
+		this.streamingHideThinking = hideThinking;
 		this.hasToolCalls = layout.hasToolCalls;
 	}
 
@@ -205,8 +248,10 @@ export class AssistantMessageComponent extends Container {
 
 		this.streamingBlocks = [];
 		this.streamingHasToolCalls = false;
+		this.streamingHideThinking = false;
 		// Clear content container
 		this.contentContainer.clear();
+		const hideThinking = this.shouldHideThinkingBlock(message);
 
 		const hasVisibleContent = message.content.some(
 			(c) => (c.type === "text" && c.text.trim()) || (c.type === "thinking" && c.thinking.trim()),
@@ -250,7 +295,7 @@ export class AssistantMessageComponent extends Container {
 					.slice(i + 1)
 					.some((c) => (c.type === "text" && c.text.trim()) || (c.type === "thinking" && c.thinking.trim()));
 
-				if (this.hideThinkingBlock) {
+				if (hideThinking) {
 					// Show one static label for each run of thinking blocks when hidden.
 					this.contentContainer.addChild(
 						new Text(theme.italic(theme.fg("thinkingText", this.hiddenThinkingLabel)), this.outputPad, 0),

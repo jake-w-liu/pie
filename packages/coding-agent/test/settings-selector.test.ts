@@ -48,4 +48,29 @@ describe("SettingsSelectorComponent", () => {
 		cycle("Fullscreen copy on select", 2);
 		expect(onCopyOnSelectChange.mock.calls.flat()).toEqual([false, true]);
 	});
+
+	it("cycles thinking visibility through auto, hidden, and visible", () => {
+		const onHideThinkingBlockChange = vi.fn();
+		const config = {
+			hideThinkingBlock: false,
+			fullscreenExitOutput: "transcript",
+			fullscreenScrollbar: "auto",
+			fullscreenCopyOnSelect: true,
+			warnings: {},
+			defaultModel: "not set",
+			availableDefaultModels: [],
+			availableThinkingLevels: [],
+			modelThinkingLevels: {},
+			availableThemes: [],
+		} as unknown as SettingsConfig;
+		const callbacks = {
+			onHideThinkingBlockChange,
+		} as unknown as SettingsCallbacks;
+
+		const list = new SettingsSelectorComponent(config, callbacks).getSettingsList();
+		for (const character of "Hide thinking") list.handleInput(character);
+		list.handleInput("\r");
+		list.handleInput("\r");
+		expect(onHideThinkingBlockChange.mock.calls.flat()).toEqual(["auto", true]);
+	});
 });

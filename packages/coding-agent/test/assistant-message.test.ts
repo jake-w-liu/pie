@@ -255,6 +255,58 @@ describe("AssistantMessageComponent", () => {
 		expect(completed).toContain("Thinking...");
 	});
 
+	test("warns when a completed response has no text or tool call", () => {
+		initTheme("dark");
+		const notice = "The model ended its turn without a reply (no text or tool call).";
+
+		const hiddenThinking = new AssistantMessageComponent(
+			createAssistantMessage([{ type: "thinking", thinking: "private reasoning" }]),
+			true,
+		);
+		const hiddenRendered = stripAnsi(hiddenThinking.render(80).join("\n"));
+		expect(hiddenRendered).not.toContain("private reasoning");
+		expect(hiddenRendered).toContain("Thinking...");
+		expect(hiddenRendered).toContain(notice);
+
+		const visibleThinking = new AssistantMessageComponent(
+			createAssistantMessage([{ type: "thinking", thinking: "private reasoning" }]),
+			false,
+		);
+		const visibleRendered = stripAnsi(visibleThinking.render(80).join("\n"));
+		expect(visibleRendered).toContain("private reasoning");
+		expect(visibleRendered).toContain(notice);
+
+		const empty = new AssistantMessageComponent(createAssistantMessage([]), true);
+		expect(stripAnsi(empty.render(80).join("\n"))).toContain(notice);
+	});
+
+	test("does not warn about a missing reply when content or another stop state already explains the turn", () => {
+		initTheme("dark");
+		const notice = "The model ended its turn without a reply (no text or tool call).";
+
+		const textReply = new AssistantMessageComponent(createAssistantMessage([{ type: "text", text: "answer" }]));
+		expect(stripAnsi(textReply.render(80).join("\n"))).not.toContain(notice);
+
+		const toolReply = new AssistantMessageComponent(
+			createAssistantMessage([{ type: "toolCall", id: "tool-1", name: "read", arguments: { path: "file.txt" } }], {
+				stopReason: "toolUse",
+			}),
+		);
+		expect(stripAnsi(toolReply.render(80).join("\n"))).not.toContain(notice);
+
+		const streaming = new AssistantMessageComponent(undefined, true);
+		streaming.updateContent(createAssistantMessage([{ type: "thinking", thinking: "private reasoning" }]), true);
+		expect(stripAnsi(streaming.render(80).join("\n"))).not.toContain(notice);
+
+		for (const stopReason of ["length", "aborted", "error"] as const) {
+			const stopped = new AssistantMessageComponent(
+				createAssistantMessage([{ type: "thinking", thinking: "private reasoning" }], { stopReason }),
+				true,
+			);
+			expect(stripAnsi(stopped.render(80).join("\n"))).not.toContain(notice);
+		}
+	});
+
 	test("identifies partial assistant Markdown as streaming", () => {
 		initTheme("dark");
 		const streamingStates: boolean[] = [];

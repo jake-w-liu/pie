@@ -1,5 +1,6 @@
-import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
+import { fauxAssistantMessage, fauxThinking } from "@earendil-works/pi-ai/compat";
 import { describe, expect, it, vi } from "vitest";
+import type { AgentSessionEvent } from "../src/core/agent-session.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 import { createInteractiveHarness, deferred } from "./tui-audit-helpers.ts";
 
@@ -77,6 +78,40 @@ describe("interactive confirmed regressions", () => {
 			const transcript = harness.chat.render(120).map(stripAnsi).join("\n");
 			expect(transcript.match(/Error:/g)).toHaveLength(1);
 			expect(transcript).toContain("Compaction failed: Nothing to compact");
+		} finally {
+			harness.cleanup();
+		}
+	}, 30_000);
+
+	it("warns when a hidden-thinking reply ends without a response", async () => {
+		const harness = await createInteractiveHarness({
+			settings: { retry: { enabled: false }, hideThinkingBlock: true },
+		});
+		try {
+			const notice = "The model ended its turn without a reply (no text or tool call).";
+			const handle = Reflect.get(harness.mode, "handleEvent") as (event: AgentSessionEvent) => Promise<void>;
+			const pending: Promise<void>[] = [];
+			const unsubscribe = harness.session.subscribe((event) => {
+				pending.push(handle.call(harness.mode, event));
+			});
+			try {
+				harness.setResponses([fauxAssistantMessage([fauxThinking("private reasoning")])]);
+				await harness.session.prompt("hello");
+				await Promise.all(pending);
+			} finally {
+				unsubscribe();
+			}
+
+			const transcript = harness.chat.render(120).map(stripAnsi).join("\n");
+			expect(transcript).not.toContain("private reasoning");
+			expect(transcript).toContain("Thinking...");
+			expect(transcript).toContain(notice);
+
+			harness.chat.clear();
+			harness.mode.renderInitialMessages();
+			const rebuilt = harness.chat.render(120).map(stripAnsi).join("\n");
+			expect(rebuilt).not.toContain("private reasoning");
+			expect(rebuilt).toContain(notice);
 		} finally {
 			harness.cleanup();
 		}

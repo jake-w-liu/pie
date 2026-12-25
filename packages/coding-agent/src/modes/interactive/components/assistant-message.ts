@@ -287,6 +287,7 @@ export class AssistantMessageComponent extends Container {
 		// For aborted/error tool calls, tool execution components show the error.
 		// Length stops can happen before a tool call is complete, so surface them here too.
 		const hasToolCalls = message.content.some((c) => c.type === "toolCall");
+		const hasTextContent = message.content.some((c) => c.type === "text" && c.text.trim());
 		this.hasToolCalls = hasToolCalls;
 		if (message.stopReason === "length") {
 			this.contentContainer.addChild(new Spacer(1));
@@ -305,6 +306,18 @@ export class AssistantMessageComponent extends Container {
 				const errorMsg = message.errorMessage || "Unknown error";
 				this.contentContainer.addChild(new Spacer(1));
 				this.contentContainer.addChild(new Text(theme.fg("error", `Error: ${errorMsg}`), this.outputPad, 0));
+			} else if (!hasTextContent && (message.stopReason === "stop" || message.stopReason === "toolUse")) {
+				// A completed turn without text or tool calls has no answer to show. With
+				// hidden thinking, otherwise only the static "Thinking..." label remains
+				// and the finished turn looks like it is still running.
+				this.contentContainer.addChild(new Spacer(1));
+				this.contentContainer.addChild(
+					new Text(
+						theme.fg("warning", "The model ended its turn without a reply (no text or tool call)."),
+						this.outputPad,
+						0,
+					),
+				);
 			}
 		}
 	}
